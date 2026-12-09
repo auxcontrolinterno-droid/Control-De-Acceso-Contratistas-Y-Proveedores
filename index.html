@@ -230,6 +230,8 @@ let cargando = false;
 let editando = false;
 let llenado = false;     // los campos tienen datos de una persona guardada
 let timer = null;
+const ARL_MAX = 600 * 1024;     // bytes máximos del archivo final (Firestore admite 1 MB por documento)
+let arlData = null;             // { nombre, tipo, base64 }
 let seq = 0;
 
 const CAMPOS = ["nombre","contacto","entidad","placa","emergenciaNombre","emergencia","parentesco"];
@@ -363,8 +365,7 @@ function render(){
 
 
 /* ---------- Adjuntar ARL (opcional) ---------- */
-const ARL_MAX = 600 * 1024;     // bytes máximos del archivo final (Firestore admite 1 MB por documento)
-let arlData = null;             // { nombre, tipo, base64 }
+/* ARL_MAX y arlData se declaran al inicio del script (evita error de inicialización) */
 
 function actualizarArl(){
   const es = rolActual() === "CONTRATISTA";
