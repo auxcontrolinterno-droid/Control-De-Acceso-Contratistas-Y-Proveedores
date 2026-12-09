@@ -76,6 +76,12 @@ label{display:block;text-align:left;font-size:12px;color:#555;margin:0 0 4px 4px
   background:none;border:none;color:#0b3d91;text-decoration:underline;
   font-size:13px;cursor:pointer;padding:6px;margin-top:6px;font-family:'Inter',sans-serif;
 }
+.arlbox{background:#f1f6ff;border:1px dashed #9db8ee;border-radius:12px;padding:12px;margin-bottom:12px;text-align:left;}
+.arlbox label{margin:0 0 6px;font-weight:600;color:#0b3d91;font-size:13px;}
+.arlbox small{display:block;color:#666;font-size:11px;line-height:1.35;margin-bottom:8px;}
+.arlbox input[type=file]{padding:8px;margin-bottom:6px;font-size:14px;}
+.arlinfo{font-size:12px;color:#15803d;font-weight:600;min-height:16px;}
+.arlinfo.error{color:#b91c1c;}
 .hidden{display:none !important;}
 .footer{font-size:11px;margin-top:18px;line-height:1.4;}
 .footer .departamento{color:#0b3d91;font-weight:700;}
@@ -94,7 +100,7 @@ label{display:block;text-align:left;font-size:12px;color:#555;margin:0 0 4px 4px
 
   <!-- 1 · Documento -->
   <div id="zonaDoc">
-    <select id="rolSel"><option value="PROVEEDOR">Proveedor</option><option value="CONTRATISTA">Contratista</option></select>
+    <select id="rolSel" onchange="actualizarArl()"><option value="PROVEEDOR">Proveedor</option><option value="CONTRATISTA">Contratista</option></select>
     <select id="tipoDocInput" onchange="render()">
       <option value="Cedula de Ciudadania" selected>Cédula de Ciudadanía</option>
       <option value="Tarjeta de Identidad">Tarjeta de Identidad</option>
@@ -168,6 +174,13 @@ label{display:block;text-align:left;font-size:12px;color:#555;margin:0 0 4px 4px
       <input id="autoriza" autocapitalize="words">
       <label for="arl">ARL vigente (contratistas)</label>
       <select id="arl"><option value="">Seleccione…</option><option>Sí</option><option>No</option><option>No aplica</option></select>
+      <div id="zonaArl" class="arlbox hidden">
+        <label for="arlArchivo">Adjuntar ARL (opcional)</label>
+        <small>Si la tiene, suba el certificado de afiliación vigente (foto o PDF, máx. ~600 KB). Así su ingreso en portería será más rápido.</small>
+        <input type="file" id="arlArchivo" accept="image/*,application/pdf" onchange="alElegirArl()">
+        <div class="arlinfo" id="arlInfo"></div>
+        <button type="button" class="link hidden" id="arlQuitar" onclick="quitarArl()">Quitar archivo</button>
+      </div>
       <div class="fila">
         <div><label for="fechaCita">Fecha prevista *</label><input type="date" id="fechaCita"></div>
         <div><label for="horaCita">Hora prevista *</label><input type="time" id="horaCita"></div>
@@ -308,8 +321,10 @@ function iniciarCita(){
   $("fechaCita").value = hoyStr(); $("fechaCita").min = hoyStr(); $("horaCita").value = "";
   ["area","seccion","motivo","autoriza","arl"].forEach(i => { $(i).value = ""; });
   alCambiarArea();
+  if(typeof quitarArl === "function") quitarArl();
 }
 iniciarCita();
+actualizarArl();
 
 function llenarCampos(p){ CAMPOS.forEach(c => { $(c).value = p[c] || ""; }); }
 function limpiarCampos(){ CAMPOS.forEach(c => { $(c).value = ""; }); }
@@ -344,6 +359,69 @@ function render(){
     $("resDetalle").innerText = [persona.entidad, persona.placa].filter(Boolean).join(" · ");
   }
 
+}
+
+
+/* ---------- Adjuntar ARL (opcional) ---------- */
+const ARL_MAX = 600 * 1024;     // bytes máximos del archivo final (Firestore admite 1 MB por documento)
+let arlData = null;             // { nombre, tipo, base64 }
+
+function actualizarArl(){
+  const es = rolActual() === "CONTRATISTA";
+  $("zonaArl").classList.toggle("hidden", !es);
+  if(!es) quitarArl();
+}
+function arlMsg(t, err){ const i = $("arlInfo"); i.innerText = t || ""; i.className = "arlinfo" + (err ? " error" : ""); }
+function quitarArl(){
+  arlData = null; $("arlArchivo").value = ""; arlMsg("");
+  $("arlQuitar").classList.add("hidden");
+}
+function leerComoDataURL(file){
+  return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(file); });
+}
+/* Reduce fotos grandes (máx. 1600 px, JPEG) hasta que quepan en el límite */
+async function comprimirImagen(file){
+  const url = URL.createObjectURL(file);
+  try{
+    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+    let lado = 1600, calidad = 0.75, out = "";
+    for(let n = 0; n < 6; n++){
+      const k = Math.min(1, lado / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      out = c.toDataURL("image/jpeg", calidad);
+      if((out.length - out.indexOf(",") - 1) * 0.75 <= ARL_MAX) return out;
+      lado = Math.round(lado * 0.8); calidad = Math.max(0.5, calidad - 0.08);
+    }
+    return out;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function alElegirArl(){
+  const f = $("arlArchivo").files[0];
+  arlData = null; $("arlQuitar").classList.add("hidden");
+  if(!f){ arlMsg(""); return; }
+  const esPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
+  const esImg = f.type.startsWith("image/");
+  if(!esPdf && !esImg){ arlMsg("Solo se aceptan fotos o archivos PDF.", true); $("arlArchivo").value = ""; return; }
+  arlMsg("Procesando…");
+  try{
+    let dataUrl;
+    if(esPdf){
+      if(f.size > ARL_MAX){ arlMsg("El PDF pesa demasiado. Tome una foto o captura del certificado.", true); $("arlArchivo").value = ""; return; }
+      dataUrl = await leerComoDataURL(f);
+    }else{
+      dataUrl = await comprimirImagen(f);
+    }
+    const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    if(base64.length * 0.75 > ARL_MAX){ arlMsg("La imagen es demasiado grande. Intente con otra foto.", true); $("arlArchivo").value = ""; return; }
+    arlData = { nombre: f.name, tipo: esPdf ? "application/pdf" : "image/jpeg", base64 };
+    arlMsg("✔ ARL lista: " + f.name + " (" + Math.round(base64.length * 0.75 / 1024) + " KB)");
+    $("arlQuitar").classList.remove("hidden");
+    if(!$("arl").value || $("arl").value === "No" || $("arl").value === "No aplica") $("arl").value = "Sí";
+  }catch(e){
+    console.error(e); arlMsg("No se pudo leer el archivo. Intente de nuevo.", true); $("arlArchivo").value = "";
+  }
 }
 
 /* ---------- Registrar cita ---------- */
@@ -381,21 +459,39 @@ async function registrarCita(){
   try{
     const ts = firebase.firestore.FieldValue.serverTimestamp();
     const batch = db.batch();
+    const citaRef = db.collection("citas").doc();
+
+    /* ARL adjunta (opcional): se guarda aparte para no engordar la lista de citas del panel.
+       Si falla, el pre-registro igual se guarda. */
+    let arlAdjunta = false, avisoArl = "";
+    if(arlData && rolActual() === "CONTRATISTA"){
+      try{
+        await db.collection("arlAdjuntos").doc(citaRef.id).set({
+          doc, nombre: datos.nombre, archivoNombre: arlData.nombre, archivoTipo: arlData.tipo,
+          archivoBase64: arlData.base64, fechaCita, ts
+        });
+        arlAdjunta = true;
+      }catch(err){
+        console.error("ARL no guardada:", err);
+        avisoArl = " (no se pudo subir la ARL; llévela impresa o en el celular)";
+      }
+    }
 
     batch.set(db.collection("personas").doc(doc), {
       ...datos, doc, tipoDoc, rol: rolActual(), actualizado: ts
     }, { merge: true });
 
-    batch.set(db.collection("citas").doc(), {
+    batch.set(citaRef, {
       tipo: "PRE-INGRESO", rol: rolActual(), tipoDoc, doc, ...datos,
-      area, seccion, motivo, autoriza, arl, areaTxt,
+      area, seccion, motivo, autoriza, arl, areaTxt, arlAdjunta,
+      arlArchivoNombre: arlAdjunta ? arlData.nombre : "",
       fechaCita, horaCita, fechaDia: hoyStr(), ts
     });
 
     await batch.commit();
     recordarEntidad(datos.entidad);
     cargarEntidades();
-    terminar("✅ Pre-registro guardado. ¡Gracias, " + datos.nombre.split(" ")[0] + "!");
+    terminar("✅ Pre-registro guardado" + (arlAdjunta ? " con ARL adjunta" : "") + ". ¡Gracias, " + datos.nombre.split(" ")[0] + "!" + avisoArl);
   }catch(e){
     console.error(e);
     msg("No se pudo registrar. Error: " + (e.code || e.message), "error");
